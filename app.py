@@ -14,7 +14,6 @@ st.set_page_config(
     initial_sidebar_state="expanded",
 )
 
-# Custom CSS for clean presentation cards
 st.markdown(
     """
     <style>
@@ -54,7 +53,7 @@ def solve_foodbank_network(
     all_hubs = foodbanks_t1 + frras_t2
     foods = ["F1_Dry", "F2_Cooked"]
 
-    # Beneficiary nodes: (Node Name, Tier, Beneficiary Type, Base Weekly Demand, Priority Weight)
+    # (Node Name, Tier, Beneficiary Type, Weekly Demand, Priority Weight)
     beneficiaries = [
         ("School", "Tier-I", "Child", int(1400 * demand_mult), 0.90),
         ("Old Age Home", "Tier-I", "Adult", int(350 * demand_mult), 0.85),
@@ -63,8 +62,7 @@ def solve_foodbank_network(
         ("Shelter", "Tier-II", "Adult", int(350 * demand_mult), 0.95),
     ]
 
-    # Packet Recipes (in grams per packet) from Table 4 of the paper
-    # Format: (Tier, Beneficiary Type, Packet Type): {"F1_Dry": g, "F2_Cooked": g}
+    # Packet Recipes (grams per packet) from Table 4 of the paper
     recipes = {
         ("Tier-I", "Child", "PKT1 (Dry)"): {"F1_Dry": 150, "F2_Cooked": 0},
         ("Tier-I", "Adult", "PKT1 (Dry)"): {"F1_Dry": 300, "F2_Cooked": 0},
@@ -77,15 +75,12 @@ def solve_foodbank_network(
     }
 
     # --- 2. PARAMETERS ---
-    # Donations (grams per week)
-    donor_t1_supply = 10000 * donation_mult  # Donor 1: F1_Dry
-    donor_t2_supply = 5000 * donation_mult   # Donor 2: F2_Cooked
+    donor_t1_supply = 10000 * donation_mult  # Donor 1: F1_Dry (g/week)
+    donor_t2_supply = 5000 * donation_mult   # Donor 2: F2_Cooked (g/week)
 
-    # Storage Capacity at Tier-I (grams): Initial + Optional Expansion
     init_storage = {"FB1 (Existing)": 150000, "FB3 (New)": 150000}
-    expand_storage = 300000  # Expansion adds 300 kg (total max 450 kg per Tier-I hub)
+    expand_storage = 300000  # +300 kg storage expansion
 
-    # Costs (INR)
     fixed_open_cost = {
         "FB1 (Existing)": 0,
         "FB3 (New)": 10000,
@@ -93,21 +88,18 @@ def solve_foodbank_network(
         "FRRA4 (New)": 10000,
     }
     storage_expand_cost = 25000
-    procurement_cost_per_g = 0.06  # ₹60 per kg for dry food (F1)
-    transport_cost_per_g = 0.002   # ₹2 per kg moved
-    packet_delivery_cost = 1.5     # ₹1.5 per packet delivered
+    procurement_cost_per_g = 0.06  # Rs 60/kg
+    transport_cost_per_g = 0.002   # Rs 2/kg
+    packet_delivery_cost = 1.5     # Rs 1.5/packet
 
-    # Penalties (Notional costs to prevent waste and hunger)
-    pen_uncollected = 5.0          # Per gram left uncollected
-    pen_unused = 5.0               # Per gram collected but wasted
-    pen_shortage_base = 10000.0    # Per unmet beneficiary-day (multiplied by priority)
+    pen_uncollected = 5.0
+    pen_unused = 5.0
+    pen_shortage_base = 10000.0
 
     # --- 3. DECISION VARIABLES ---
-    # Strategic Binary Decisions
     x_open = pulp.LpVariable.dicts("OpenHub", all_hubs, cat="Binary")
     y_expand = pulp.LpVariable.dicts("ExpandStorage", foodbanks_t1, cat="Binary")
 
-    # Continuous Flow Variables (grams)
     q_d1_fb = pulp.LpVariable.dicts("Donor1_to_FB", foodbanks_t1, lowBound=0)
     q_d2_frra = pulp.LpVariable.dicts("Donor2_to_FRRA", frras_t2, lowBound=0)
     uncollected_d1 = pulp.LpVariable("Uncollected_D1", lowBound=0)
@@ -115,14 +107,17 @@ def solve_foodbank_network(
 
     procure_f1 = pulp.LpVariable.dicts("Procure_F1", foodbanks_t1, lowBound=0)
     transfer_f1 = pulp.LpVariable.dicts(
-        "Transfer_T1_to_T2", [(fb, frra) for fb in foodbanks_t1 for frra in frras_t2], lowBound=0
+        "Transfer_T1_to_T2",
+        [(fb, frra) for fb in foodbanks_t1 for frra in frras_t2],
+        lowBound=0,
     )
 
     unused_food = pulp.LpVariable.dicts(
-        "UnusedFood", [(h, f) for h in all_hubs for f in foods], lowBound=0
+        "UnusedFood",
+        [(h, f) for h in all_hubs for f in foods],
+        lowBound=0,
     )
 
-    # Integer Packet & Shortage Variables
     packets_sent = {}
     for b_idx, (node, tier, btype, dem, prio) in enumerate(beneficiaries):
         eligible_hubs = foodbanks_t1 if tier == "Tier-I" else frras_t2
@@ -130,7 +125,9 @@ def solve_foodbank_network(
         for h in eligible_hubs:
             for p in eligible_pkts:
                 packets_sent[(h, b_idx, p)] = pulp.LpVariable(
-                    f"Pkt_{h}_{b_idx}_{p}", lowBound=0, cat="Integer"
+                    f"Pkt_{h}_{b_idx}_{p}",
+                    lowBound=0,
+                    cat="Integer",
                 )
 
     shortage = pulp.LpVariable.dicts("Shortage", range(len(beneficiaries)), lowBound=0)
@@ -162,7 +159,7 @@ def solve_foodbank_network(
         * pulp.lpSum(unused_food[(h, f)] for h in all_hubs for f in foods)
     )
 
-    # --- 5. OBJECTIVE FUNCTION (INCLUDING EQUITY VARIANTS) ---
+    # --- 5. OBJECTIVE FUNCTION ---
     if equity_mode == "Standard (Priority Penalties)":
         shortage_obj = pulp.lpSum(
             pen_shortage_base * beneficiaries[i][4] * shortage[i]
@@ -174,7 +171,6 @@ def solve_foodbank_network(
         max_raw_shortage = pulp.LpVariable("Max_Raw_Shortage", lowBound=0)
         for i in range(len(beneficiaries)):
             prob += max_raw_shortage >= shortage[i]
-        # M scaled high to prioritize fairness, with tiny tie-breaker on total shortage
         prob += (
             real_cost
             + waste_penalties
@@ -183,7 +179,9 @@ def solve_foodbank_network(
         )
 
     elif equity_mode == "E4: Proportional Group Equity":
-        max_pct = pulp.LpVariable.dicts("Max_Pct_Shortage", range(len(beneficiaries)), lowBound=0)
+        max_pct = pulp.LpVariable.dicts(
+            "Max_Pct_Shortage", range(len(beneficiaries)), lowBound=0
+        )
         for i, (_, _, _, dem, _) in enumerate(beneficiaries):
             if dem > 0:
                 prob += max_pct[i] >= shortage[i] / dem
@@ -198,7 +196,9 @@ def solve_foodbank_network(
         )
 
     elif equity_mode == "E5: Weighted Priority Equity":
-        max_pct = pulp.LpVariable.dicts("Max_Pct_Shortage", range(len(beneficiaries)), lowBound=0)
+        max_pct = pulp.LpVariable.dicts(
+            "Max_Pct_Shortage", range(len(beneficiaries)), lowBound=0
+        )
         for i, (_, _, _, dem, prio) in enumerate(beneficiaries):
             if dem > 0:
                 prob += max_pct[i] >= shortage[i] / dem
@@ -212,26 +212,22 @@ def solve_foodbank_network(
         )
 
     # --- 6. CONSTRAINTS ---
-    # Existing hubs can operate at 0 fixed cost, but we tie flows to x_open
     for fb in foodbanks_t1:
         prob += y_expand[fb] <= x_open[fb]
 
-    # Donor Supply Conservation
     prob += pulp.lpSum(q_d1_fb[fb] for fb in foodbanks_t1) + uncollected_d1 == donor_t1_supply
     prob += pulp.lpSum(q_d2_frra[frra] for frra in frras_t2) + uncollected_d2 == donor_t2_supply
 
-    # Integration Toggle (Silo Mode sets Tier-I -> Tier-II transfers to 0)
     if not integrated:
         for fb in foodbanks_t1:
             for frra in frras_t2:
                 prob += transfer_f1[(fb, frra)] == 0
 
-    # Tier-I Storage Capacity & Flow Balance
+    # Tier-I Storage & Flow Balance
     for fb in foodbanks_t1:
         eff_storage = init_storage[fb] * x_open[fb] + expand_storage * y_expand[fb]
         prob += q_d1_fb[fb] + procure_f1[fb] <= eff_storage
 
-        # Dry food F1 balance at Tier-I hub
         f1_used_in_pkts = pulp.lpSum(
             recipes[(beneficiaries[b_idx][1], beneficiaries[b_idx][2], p)]["F1_Dry"]
             * packets_sent[(fb, b_idx, p)]
@@ -244,19 +240,16 @@ def solve_foodbank_network(
             - pulp.lpSum(transfer_f1[(fb, frra)] for frra in frras_t2)
             == f1_used_in_pkts + unused_food[(fb, "F1_Dry")]
         )
-        # Tier-I does not receive cooked food F2
         prob += unused_food[(fb, "F2_Cooked")] == 0
 
-    # Tier-II Flow Balance & Handling Capacity (No storage at FRRAs)
+    # Tier-II Handling & Flow Balance
     for frra in frras_t2:
-        # Max weekly handling capacity if open (600 kg)
         prob += (
             q_d2_frra[frra]
             + pulp.lpSum(transfer_f1[(fb, frra)] for fb in foodbanks_t1)
             <= 600000 * x_open[frra]
         )
 
-        # F1 Dry balance at Tier-II FRRA
         f1_used_t2 = pulp.lpSum(
             recipes[(beneficiaries[b_idx][1], beneficiaries[b_idx][2], p)]["F1_Dry"]
             * packets_sent[(frra, b_idx, p)]
@@ -268,7 +261,6 @@ def solve_foodbank_network(
             == f1_used_t2 + unused_food[(frra, "F1_Dry")]
         )
 
-        # F2 Cooked balance at Tier-II FRRA
         f2_used_t2 = pulp.lpSum(
             recipes[(beneficiaries[b_idx][1], beneficiaries[b_idx][2], p)]["F2_Cooked"]
             * packets_sent[(frra, b_idx, p)]
@@ -277,14 +269,14 @@ def solve_foodbank_network(
         )
         prob += q_d2_frra[frra] == f2_used_t2 + unused_food[(frra, "F2_Cooked")]
 
-    # Beneficiary Demand Fulfillment
+    # Beneficiary Demand Balance
     for b_idx, (node, tier, btype, dem, prio) in enumerate(beneficiaries):
         total_pkts_received = pulp.lpSum(
             var for (h, idx, p), var in packets_sent.items() if idx == b_idx
         )
         prob += total_pkts_received + shortage[b_idx] == dem
 
-    # Optional Budget Cap (Section 5.7)
+    # Optional Budget Cap
     if use_budget_cap:
         prob += real_cost <= budget_cap
 
@@ -297,7 +289,6 @@ def solve_foodbank_network(
     tot_oper = pulp.value(operational_cost) or 0.0
     tot_real = tot_strat + tot_oper
 
-    # Beneficiary Table
     ben_rows = []
     for i, (node, tier, btype, dem, prio) in enumerate(beneficiaries):
         sh = pulp.value(shortage[i]) or 0.0
@@ -317,7 +308,6 @@ def solve_foodbank_network(
         )
     df_ben = pd.DataFrame(ben_rows)
 
-    # Hub Operations Table
     hub_rows = []
     for h in all_hubs:
         is_open = (pulp.value(x_open[h]) or 0) > 0.5
@@ -343,7 +333,11 @@ def solve_foodbank_network(
                 "Hub": h,
                 "Tier": "Tier-I" if h in foodbanks_t1 else "Tier-II",
                 "Status": "Open" if is_open else "Closed",
-                "Storage Expanded": "Yes (+300 kg)" if exp else ("No" if h in foodbanks_t1 else "N/A"),
+                "Storage Expanded": (
+                    "Yes (+300 kg)"
+                    if exp
+                    else ("No" if h in foodbanks_t1 else "N/A")
+                ),
                 "Donation In (kg)": round(don_in, 2),
                 "Procured (kg)": round(proc_in, 2),
                 "Transferred Out (kg)": round(tr_out, 2),
@@ -352,12 +346,10 @@ def solve_foodbank_network(
         )
     df_hubs = pd.DataFrame(hub_rows)
 
-    # Packet Composition Breakdown
     pkt_counts = {"PKT1 (Dry)": 0, "PKT2 (Mixed)": 0, "PKT3 (Cooked)": 0}
     for (h, idx, p), var in packets_sent.items():
         pkt_counts[p] += pulp.value(var) or 0
 
-    # Sankey Links (in kg)
     sankey_links = []
     for fb in foodbanks_t1:
         val_d = (pulp.value(q_d1_fb[fb]) or 0) / 1000
@@ -376,7 +368,6 @@ def solve_foodbank_network(
         if val_d2 > 0.01:
             sankey_links.append(("Donor 2 (Cooked)", frra, val_d2))
 
-    # Hub -> Beneficiary food weight (kg)
     hub_to_node = {}
     for (h, idx, p), var in packets_sent.items():
         qty_pkts = pulp.value(var) or 0
@@ -396,7 +387,7 @@ def solve_foodbank_network(
         "operational_cost": tot_oper,
         "total_real_cost": tot_real,
         "total_transfer_kg": df_hubs["Transferred Out (kg)"].sum(),
-        "open_hubs": (df_hubs["Status"] == "Open").sum(),
+        "open_hubs": int((df_hubs["Status"] == "Open").sum()),
         "df_ben": df_ben,
         "df_hubs": df_hubs,
         "pkt_counts": pkt_counts,
@@ -414,7 +405,7 @@ st.sidebar.subheader("1. Network Architecture")
 integrated_mode = st.sidebar.toggle(
     "Enable Tier-I → Tier-II Integration",
     value=True,
-    help="Turn OFF to simulate Silo Mode (Section 5.6), where large foodbanks cannot share food with local FRRAs.",
+    help="Turn OFF to simulate Silo Mode (Section 5.6).",
 )
 
 st.sidebar.subheader("2. Supply & Demand Shocks")
@@ -455,7 +446,7 @@ equity_mode = st.sidebar.selectbox(
         "E4: Proportional Group Equity",
         "E5: Weighted Priority Equity",
     ],
-    help="Switch to E1, E4, or E5 when demand > 1.2x to see how fairness rules redistribute shortages.",
+    help="Switch rules when demand > 1.2x to compare fairness trade-offs.",
 )
 
 # ==========================================
@@ -479,18 +470,31 @@ st.markdown(
     "demonstrating **Efficiency, Effectiveness, and Equity (the 3Es)**."
 )
 
-total_demand = res["df_ben"]["Demand (Pkts)"].sum()
-total_fulfilled = res["df_ben"]["Fulfilled (Pkts)"].sum()
-total_shortage = res["df_ben"]["Shortage (Pkts)"].sum()
+total_demand = int(res["df_ben"]["Demand (Pkts)"].sum())
+total_fulfilled = int(res["df_ben"]["Fulfilled (Pkts)"].sum())
+total_shortage = int(res["df_ben"]["Shortage (Pkts)"].sum())
 fill_rate = (total_fulfilled / total_demand * 100) if total_demand > 0 else 100.0
+strat_share = (
+    (res["strategic_cost"] / res["total_real_cost"] * 100)
+    if res["total_real_cost"] > 0
+    else 0.0
+)
 
 col1, col2, col3, col4, col5 = st.columns(5)
 col1.metric("Total Weekly Cost", f"₹{res['total_real_cost']:,.0f}")
-col2.metric("Demand Fulfilled", f"{fill_rate:.1f}%", delta=f"-{total_shortage:,} unmet" if total_shortage > 0 else "Zero Hunger", delta_color="inverse" if total_shortage > 0 else "normal")
+col2.metric(
+    "Demand Fulfilled",
+    f"{fill_rate:.1f}%",
+    delta=f"-{total_shortage:,} unmet" if total_shortage > 0 else "Zero Hunger",
+    delta_color="inverse" if total_shortage > 0 else "normal",
+)
 col3.metric("Tier-I → Tier-II Transfer", f"{res['total_transfer_kg']:,.1f} kg")
 col4.metric("Active Hubs", f"{res['open_hubs']} / 4")
-strat_share = (res["strategic_cost"] / res["total_real_cost"] * 100) if res["total_real_cost"] > 0 else 0
-col5.metric("Infrastructure Share", f"{strat_share:.1f}%", help="Percentage of total spend going to hub opening & storage expansion.")
+col5.metric(
+    "Infrastructure Share",
+    f"{strat_share:.1f}%",
+    help="Percentage of total spend going to hub opening & storage expansion.",
+)
 
 if not integrated_mode:
     st.warning(
@@ -509,7 +513,12 @@ tab1, tab2, tab3 = st.tabs(
 with tab1:
     st.subheader("End-to-End Food Flow (in kg / week)")
     if res["sankey_links"]:
-        nodes = list(dict.fromkeys([s for s, t, v in res["sankey_links"]] + [t for s, t, v in res["sankey_links"]]))
+        nodes = list(
+            dict.fromkeys(
+                [s for s, t, v in res["sankey_links"]]
+                + [t for s, t, v in res["sankey_links"]]
+            )
+        )
         node_idx = {name: i for i, name in enumerate(nodes)}
 
         fig_sankey = go.Figure(
@@ -523,4 +532,103 @@ with tab1:
                         color="#2b5c8f",
                     ),
                     link=dict(
-                      
+                        source=[node_idx[s] for s, t, v in res["sankey_links"]],
+                        target=[node_idx[t] for s, t, v in res["sankey_links"]],
+                        value=[round(v, 2) for s, t, v in res["sankey_links"]],
+                    ),
+                )
+            ]
+        )
+        fig_sankey.update_layout(height=420, margin=dict(l=10, r=10, t=20, b=20))
+        st.plotly_chart(fig_sankey, use_container_width=True)
+    else:
+        st.info("No food flows under the current budget/constraint settings.")
+
+    st.subheader("Hub Infrastructure & Supply Decisions")
+    st.dataframe(res["df_hubs"], use_container_width=True, hide_index=True)
+
+# --- TAB 2: SHORTAGES, EQUITY & PACKET MIX ---
+with tab2:
+    c_left, c_right = st.columns([3, 2])
+
+    with c_left:
+        st.subheader("Fulfillment vs. Shortage by Beneficiary Group")
+        df_plot = res["df_ben"].melt(
+            id_vars=["Group"],
+            value_vars=["Fulfilled (Pkts)", "Shortage (Pkts)"],
+            var_name="Status",
+            value_name="Packets",
+        )
+        fig_bar = px.bar(
+            df_plot,
+            x="Group",
+            y="Packets",
+            color="Status",
+            barmode="stack",
+            color_discrete_map={
+                "Fulfilled (Pkts)": "#2ecc71",
+                "Shortage (Pkts)": "#e74c3c",
+            },
+            height=380,
+        )
+        fig_bar.update_layout(xaxis_title="", yaxis_title="Weekly Food Packets")
+        st.plotly_chart(fig_bar, use_container_width=True)
+
+    with c_right:
+        st.subheader("Nutritional Packet Mix")
+        df_pkt = pd.DataFrame(
+            {
+                "Packet Type": list(res["pkt_counts"].keys()),
+                "Count": list(res["pkt_counts"].values()),
+            }
+        )
+        if df_pkt["Count"].sum() > 0:
+            fig_pie = px.pie(
+                df_pkt,
+                names="Packet Type",
+                values="Count",
+                hole=0.45,
+                color_discrete_sequence=["#3498db", "#9b59b6", "#f39c12"],
+                height=380,
+            )
+            st.plotly_chart(fig_pie, use_container_width=True)
+        else:
+            st.info("No packets distributed.")
+
+    st.subheader("Detailed Beneficiary Breakdown")
+    st.dataframe(res["df_ben"], use_container_width=True, hide_index=True)
+
+# --- TAB 3: PRESENTATION EXPLAINER ---
+with tab3:
+    st.subheader("How This Model Works (Simple Presentation Guide)")
+    c1, c2, c3 = st.columns(3)
+
+    with c1:
+        st.markdown("### 1. The Objective (3Es)")
+        st.markdown(
+            """
+            * **Efficiency:** Minimize fixed hub opening costs, storage expansion, food procurement, and transport.
+            * **Effectiveness:** Penalize uncollected donations, wasted food, and unmet demand.
+            * **Equity:** Switch to Minimax rules (**E1, E4, E5**) during crises to prevent starving specific groups.
+            """
+        )
+
+    with c2:
+        st.markdown("### 2. The Two-Tier System")
+        st.markdown(
+            """
+            * **Tier-I (Foodbanks):** Receive bulk dry goods (`F1`) weekly, hold warehouse storage, and can buy extra food. Serve schools & old-age homes.
+            * **Tier-II (FRRAs):** Receive daily cooked food (`F2`), have **zero storage**, and serve slums & shelters.
+            * **The Bridge:** Tier-I transfers surplus dry food down to Tier-II.
+            """
+        )
+
+    with c3:
+        st.markdown("### 3. Live Demo Talking Points")
+        st.markdown(
+            """
+            1. **Prove Integration:** Toggle *Integration OFF* → watch Tier-II shortages spike immediately.
+            2. **Show Bottlenecks:** Slide *Demand* to `1.4x` → Tier-I storage maxes out, and priority weights protect Tier-II children first.
+            3. **Test Fairness:** At `1.6x` demand, compare *Standard* vs *E1* vs *E4* to show how defining fairness changes who gets fed.
+            """
+        )
